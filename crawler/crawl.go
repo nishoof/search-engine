@@ -60,7 +60,7 @@ func downloader(downloadableUrlCh chan string, bodyCh chan Downloaded, requestCh
 	}
 }
 
-func extractor(bodyCh chan Downloaded, pageCh chan Extracted, dirtyUrlCh chan string) {
+func extractor(bodyCh chan Downloaded, pageCh chan Extracted, urlCh chan string, host string, wg *sync.WaitGroup) {
 	stopper := NewStopper()
 
 	for downloaded := range bodyCh {
@@ -71,13 +71,17 @@ func extractor(bodyCh chan Downloaded, pageCh chan Extracted, dirtyUrlCh chan st
 		words, hrefs, title := extract(reader, stopper)
 		body.Close()
 
+		for _, href := range hrefs {
+			url := cleanHref(host, href)
+			if extractHost(url) == host {
+				wg.Add(1)
+				urlCh <- url
+			}
+		}
+
 		if words != nil {
 			page := Extracted{url, words, title}
 			pageCh <- page
-		}
-
-		for _, href := range hrefs {
-			dirtyUrlCh <- href
 		}
 	}
 }
@@ -93,16 +97,6 @@ func builder(pageCh chan Extracted, idx *index.Index, wg *sync.WaitGroup) {
 			(*idx).Increment(word, page.url, count)
 		}
 		wg.Done()
-	}
-}
-
-func adder(dirtyUrlCh chan string, urlCh chan string, host string, wg *sync.WaitGroup) {
-	for dirtyUrl := range dirtyUrlCh {
-		url := cleanHref(host, dirtyUrl)
-		if extractHost(url) == host {
-			urlCh <- url
-			wg.Add(1)
-		}
 	}
 }
 
@@ -126,23 +120,20 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 
-	telemetryDoneCh := make(chan bool, 1)
 	urlCh := make(chan string, 10000)
 	downloadableUrlCh := make(chan string, 100000)
 	requestCh := make(chan bool, 10000)
 	readyCh := make(chan bool)
 	bodyCh := make(chan Downloaded, 10000)
 	pageCh := make(chan Extracted, 10000)
-	dirtyUrlCh := make(chan string, 10000)
 
 	go manager(urlCh, downloadableUrlCh, visitedSet, rules, &wg)
 	go sleeper(requestCh, readyCh, rules)
 	for i := 0; i < 1000; i++ {
 		go downloader(downloadableUrlCh, bodyCh, requestCh, readyCh, &wg)
 	}
-	go extractor(bodyCh, pageCh, dirtyUrlCh)
+	go extractor(bodyCh, pageCh, urlCh, host, &wg)
 	go builder(pageCh, idx, &wg)
-	go adder(dirtyUrlCh, urlCh, host, &wg)
 
 	urlCh <- seed
 	readyCh <- true
@@ -152,14 +143,11 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 		(*idx).Flush()
 	}
 
-	telemetryDoneCh <- true
-	close(telemetryDoneCh)
 	close(urlCh)
 	close(downloadableUrlCh)
 	close(requestCh)
 	close(bodyCh)
 	close(pageCh)
-	close(dirtyUrlCh)
 }
 
 /* Extracts the host from the given href */

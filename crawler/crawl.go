@@ -16,12 +16,6 @@ type Downloaded struct {
 	body io.ReadCloser
 }
 
-type Extracted struct {
-	url   string
-	words map[string]int
-	title string
-}
-
 func manager(urlCh chan string, downloadableUrlCh chan string, visitedSet map[string]struct{}, rules *RobotsRules, wg *sync.WaitGroup) {
 	for url := range urlCh {
 		_, visited := visitedSet[url]
@@ -60,7 +54,7 @@ func downloader(downloadableUrlCh chan string, bodyCh chan Downloaded, requestCh
 	}
 }
 
-func extractor(bodyCh chan Downloaded, pageCh chan Extracted, urlCh chan string, host string, wg *sync.WaitGroup) {
+func extractor(bodyCh chan Downloaded, urlCh chan string, host string, idx *index.Index, wg *sync.WaitGroup) {
 	stopper := NewStopper()
 
 	for downloaded := range bodyCh {
@@ -79,23 +73,16 @@ func extractor(bodyCh chan Downloaded, pageCh chan Extracted, urlCh chan string,
 			}
 		}
 
-		if words != nil {
-			page := Extracted{url, words, title}
-			pageCh <- page
-		}
-	}
-}
-
-func builder(pageCh chan Extracted, idx *index.Index, wg *sync.WaitGroup) {
-	for page := range pageCh {
-		if idx == nil {
+		if words == nil || idx == nil {
 			wg.Done()
 			continue
 		}
-		(*idx).AddDoc(page.url, page.title)
-		for word, count := range page.words {
-			(*idx).Increment(word, page.url, count)
+
+		(*idx).AddDoc(url, title)
+		for word, count := range words {
+			(*idx).Increment(word, url, count)
 		}
+
 		wg.Done()
 	}
 }
@@ -125,15 +112,13 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 	requestCh := make(chan bool, 10000)
 	readyCh := make(chan bool)
 	bodyCh := make(chan Downloaded, 10000)
-	pageCh := make(chan Extracted, 10000)
 
 	go manager(urlCh, downloadableUrlCh, visitedSet, rules, &wg)
 	go sleeper(requestCh, readyCh, rules)
 	for i := 0; i < 1000; i++ {
 		go downloader(downloadableUrlCh, bodyCh, requestCh, readyCh, &wg)
 	}
-	go extractor(bodyCh, pageCh, urlCh, host, &wg)
-	go builder(pageCh, idx, &wg)
+	go extractor(bodyCh, urlCh, host, idx, &wg)
 
 	urlCh <- seed
 	readyCh <- true
@@ -147,7 +132,6 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 	close(downloadableUrlCh)
 	close(requestCh)
 	close(bodyCh)
-	close(pageCh)
 }
 
 /* Extracts the host from the given href */

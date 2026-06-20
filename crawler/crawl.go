@@ -11,7 +11,7 @@ import (
 	"github.com/nishoof/search-engine/index"
 )
 
-type Downloaded struct {
+type Page struct {
 	url  string
 	body io.ReadCloser
 }
@@ -33,7 +33,7 @@ func manager(urlCh chan string, downloadableUrlCh chan string, visitedSet map[st
 	}
 }
 
-func downloader(downloadableUrlCh chan string, bodyCh chan Downloaded, wg *sync.WaitGroup) {
+func downloader(downloadableUrlCh chan string, pageCh chan Page, wg *sync.WaitGroup) {
 	for url := range downloadableUrlCh {
 		slog.Debug("Downloading", "url", url)
 		body := download(url)
@@ -41,20 +41,17 @@ func downloader(downloadableUrlCh chan string, bodyCh chan Downloaded, wg *sync.
 			wg.Done()
 			continue
 		}
-		bodyCh <- Downloaded{url, body}
+		pageCh <- Page{url, body}
 	}
 }
 
-func extractor(bodyCh chan Downloaded, urlCh chan string, host string, idx *index.Index, wg *sync.WaitGroup) {
+func processor(pageCh chan Page, urlCh chan string, host string, idx *index.Index, wg *sync.WaitGroup) {
 	stopper := NewStopper()
 
-	for downloaded := range bodyCh {
-		url := downloaded.url
-		body := downloaded.body
-
-		reader := bufio.NewReader(body)
+	for page := range pageCh {
+		reader := bufio.NewReader(page.body)
 		words, hrefs, title := extract(reader, stopper)
-		body.Close()
+		page.body.Close()
 
 		for _, href := range hrefs {
 			url := cleanHref(host, href)
@@ -69,9 +66,9 @@ func extractor(bodyCh chan Downloaded, urlCh chan string, host string, idx *inde
 			continue
 		}
 
-		(*idx).AddDoc(url, title)
+		(*idx).AddDoc(page.url, title)
 		for word, count := range words {
-			(*idx).Increment(word, url, count)
+			(*idx).Increment(word, page.url, count)
 		}
 
 		wg.Done()
@@ -100,13 +97,13 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 
 	urlCh := make(chan string, 100000)
 	downloadableUrlCh := make(chan string, 100000)
-	bodyCh := make(chan Downloaded, 10000)
+	pageCh := make(chan Page, 10000)
 
 	go manager(urlCh, downloadableUrlCh, visitedSet, rules, &wg)
 	for i := 0; i < 1000; i++ {
-		go downloader(downloadableUrlCh, bodyCh, &wg)
+		go downloader(downloadableUrlCh, pageCh, &wg)
 	}
-	go extractor(bodyCh, urlCh, host, idx, &wg)
+	go processor(pageCh, urlCh, host, idx, &wg)
 
 	urlCh <- seed
 	wg.Wait()
@@ -117,7 +114,7 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 
 	close(urlCh)
 	close(downloadableUrlCh)
-	close(bodyCh)
+	close(pageCh)
 }
 
 /* Extracts the host from the given href */

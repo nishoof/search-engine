@@ -28,24 +28,15 @@ func manager(urlCh chan string, downloadableUrlCh chan string, visitedSet map[st
 			wg.Done()
 			continue
 		}
+		time.Sleep(rules.crawlDelay)
 		downloadableUrlCh <- url
 	}
 }
 
-func sleeper(requestCh chan bool, readyCh chan bool, rules *RobotsRules) {
-	for range requestCh {
-		time.Sleep(rules.crawlDelay)
-		readyCh <- true
-	}
-}
-
-func downloader(downloadableUrlCh chan string, bodyCh chan Downloaded, requestCh chan bool, readyCh chan bool, wg *sync.WaitGroup) {
+func downloader(downloadableUrlCh chan string, bodyCh chan Downloaded, wg *sync.WaitGroup) {
 	for url := range downloadableUrlCh {
-		<-readyCh
 		slog.Debug("Downloading", "url", url)
 		body := download(url)
-		requestCh <- true
-
 		if body == nil {
 			wg.Done()
 			continue
@@ -107,21 +98,17 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 
-	urlCh := make(chan string, 10000)
+	urlCh := make(chan string, 100000)
 	downloadableUrlCh := make(chan string, 100000)
-	requestCh := make(chan bool, 10000)
-	readyCh := make(chan bool)
 	bodyCh := make(chan Downloaded, 10000)
 
 	go manager(urlCh, downloadableUrlCh, visitedSet, rules, &wg)
-	go sleeper(requestCh, readyCh, rules)
 	for i := 0; i < 1000; i++ {
-		go downloader(downloadableUrlCh, bodyCh, requestCh, readyCh, &wg)
+		go downloader(downloadableUrlCh, bodyCh, &wg)
 	}
 	go extractor(bodyCh, urlCh, host, idx, &wg)
 
 	urlCh <- seed
-	readyCh <- true
 	wg.Wait()
 
 	if idx != nil {
@@ -130,7 +117,6 @@ func Crawl(seed string, fastMode bool, idx *index.Index) {
 
 	close(urlCh)
 	close(downloadableUrlCh)
-	close(requestCh)
 	close(bodyCh)
 }
 
